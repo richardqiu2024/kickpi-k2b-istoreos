@@ -14,7 +14,7 @@
 | 模块 | K2B v1.1 实测参数 | 对应配置 |
 | --- | --- | --- |
 | **SoC / 架构** | Allwinner H618 (`sun50i-h618`, Cortex-A53) | `sunxi/cortexa53` |
-| **内存（DRAM）** | **LPDDR4 @ 792 MHz**（`dram_type=8`） | `uboot/kickpi_k2b_defconfig`（原厂 `TPR6=0x35808080`, `TPR10=0x402f6663`, `TPR11=0x36363535`, `TPR12=0x10101110`） |
+| **内存（DRAM）** | **LPDDR4 @ 792 MHz**（`dram_type=8`，Rayson 2GB 真机实测 2048 MiB） | `uboot/kickpi_k2b_defconfig`（`TPR6=0x48808080`, `TPR10=0x402f6663`, `TPR11=0x26262524`, `TPR12=0x100f100f` + 上游 `40c687ae/38080293` 容量探测补丁） |
 | **PMIC 供电** | AXP1530 / AXP313A (`r_i2c @ 0x36`) | **`dcdc3 = 1.1V`（LPDDR4 专用，避开 Armbian 社区补丁 1.36V/1.5V 误配）** |
 | **千兆有线网** | GMAC0 RGMII，`PI6` 低电平复位，`tx=700ps / rx=2300ps` | `dts/sun50i-h618-kickpi-k2b.dts`（避开 `PI16` 状态灯冲突，兼容 Realtek/Motorcomm PHY） |
 | **USB 接口** | USB0–3（EHCI/OHCI 0–3 + USB OTG） | 全部启用，内置 USB 存储 / UAS / exFAT / NTFS3 / ext4 与 RTL8152/AX88179 USB 网卡驱动 |
