@@ -60,8 +60,9 @@ PYEOF
 UBOOT_PATCH_DIR="package/boot/uboot-sunxi/patches"
 mkdir -p "$UBOOT_PATCH_DIR"
 
-cp "$REPO_ROOT/patches/uboot/900-sunxi-h616-ths-and-dram-stability.patch" \
-   "$UBOOT_PATCH_DIR/900-sunxi-h616-ths-and-dram-stability.patch"
+for p in "$REPO_ROOT"/patches/uboot/*.patch; do
+  [ -f "$p" ] && cp "$p" "$UBOOT_PATCH_DIR/$(basename "$p")"
+done
 
 python3 - "$REPO_ROOT/uboot/kickpi_k2b_defconfig" \
           "$REPO_ROOT/dts/sun50i-h618-kickpi-k2b.dts" \

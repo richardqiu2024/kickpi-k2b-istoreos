@@ -1,0 +1,112 @@
+name: Build U-Boot Only (Fast ~2 min Test)
+
+on:
+  workflow_dispatch:
+    inputs:
+      debug_dram:
+        description: '在 SPL 串口打印完整 DRAM 训练与容量探测调试日志'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  TFA_TAG: v2.10
+  UBOOT_TAG: v2025.01
+
+jobs:
+  build-uboot:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cross-compile toolchain & U-Boot build deps
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends \
+            bc bison build-essential device-tree-compiler flex \
+            gcc-aarch64-linux-gnu git libgnutls28-dev libssl-dev \
+            python3 python3-dev python3-pyelftools python3-setuptools swig
+
+      - name: Build ARM Trusted Firmware (${{ env.TFA_TAG }}, sun50i_h616)
+        run: |
+          git clone --depth 1 -b "${{ env.TFA_TAG }}" \
+            https://github.com/ARM-software/arm-trusted-firmware.git /tmp/tfa
+          make -C /tmp/tfa -j"$(nproc)" \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            PLAT=sun50i_h616 \
+            DEBUG=0 \
+            LDFLAGS="--no-warn-rwx-segments" \
+            bl31
+          ls -lh /tmp/tfa/build/sun50i_h616/release/bl31.bin
+
+      - name: Clone & patch U-Boot (${{ env.UBOOT_TAG }})
+        run: |
+          git clone --depth 1 -b "${{ env.UBOOT_TAG }}" \
+            https://github.com/u-boot/u-boot.git /tmp/uboot
+          cd /tmp/uboot
+          for p in "$GITHUB_WORKSPACE"/patches/uboot/*.patch; do
+            echo "Applying $(basename "$p")..."
+            patch -p1 < "$p"
+          done
+          cp "$GITHUB_WORKSPACE/dts/sun50i-h618-kickpi-k2b.dts" \
+             dts/upstream/src/arm64/allwinner/sun50i-h618-kickpi-k2b.dts
+          cp "$GITHUB_WORKSPACE/uboot/kickpi_k2b_defconfig" \
+             configs/kickpi_k2b_defconfig
+
+          if [ "${{ github.event.inputs.debug_dram }}" != "false" ]; then
+            echo "Enabling #define DEBUG in dram_sun50i_h616.c and axp_spl.c"
+            sed -i '1i #define DEBUG' arch/arm/mach-sunxi/dram_sun50i_h616.c
+            sed -i '1i #define DEBUG' drivers/power/axp_spl.c
+          fi
+
+      - name: Build 3 U-Boot test variants (factory 792 / armbian 792 / factory 648)
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/uboot-out"
+          BL31="/tmp/tfa/build/sun50i_h616/release/bl31.bin"
+          cd /tmp/uboot
+
+          build_variant() {
+            local name="$1"
+            local cfg="$2"
+            echo "================ Building $name ================"
+            make mrproper
+            cp "$cfg" configs/kickpi_k2b_test_defconfig
+            make CROSS_COMPILE=aarch64-linux-gnu- kickpi_k2b_test_defconfig
+            make -j"$(nproc)" CROSS_COMPILE=aarch64-linux-gnu- BL31="$BL31" SCP=/dev/null
+            ls -lh spl/sunxi-spl.bin u-boot-sunxi-with-spl.bin
+            cp u-boot-sunxi-with-spl.bin "$GITHUB_WORKSPACE/uboot-out/${name}.bin"
+          }
+
+          # Variant 1: Factory K2B v1.1 boot0 timings @ 792 MHz (1.1V)
+          build_variant "u-boot-k2b-v1-factory-792" "$GITHUB_WORKSPACE/uboot/kickpi_k2b_defconfig"
+
+          # Variant 2: Armbian / Orange Pi Zero 2W LPDDR4 timings @ 792 MHz (1.1V)
+          cp "$GITHUB_WORKSPACE/uboot/kickpi_k2b_defconfig" /tmp/armbian_792.defconfig
+          sed -i \
+            -e 's/^CONFIG_DRAM_SUN50I_H616_TPR6=.*/CONFIG_DRAM_SUN50I_H616_TPR6=0x48808080/' \
+            -e 's/^CONFIG_DRAM_SUN50I_H616_TPR11=.*/CONFIG_DRAM_SUN50I_H616_TPR11=0x26262524/' \
+            -e 's/^CONFIG_DRAM_SUN50I_H616_TPR12=.*/CONFIG_DRAM_SUN50I_H616_TPR12=0x100f100f/' \
+            /tmp/armbian_792.defconfig
+          build_variant "u-boot-k2b-v1-armbian-792" /tmp/armbian_792.defconfig
+
+          # Variant 3: Factory K2B v1.1 timings @ conservative 648 MHz (1.1V)
+          cp "$GITHUB_WORKSPACE/uboot/kickpi_k2b_defconfig" /tmp/factory_648.defconfig
+          sed -i 's/^CONFIG_DRAM_CLK=.*/CONFIG_DRAM_CLK=648/' /tmp/factory_648.defconfig
+          build_variant "u-boot-k2b-v1-factory-648" /tmp/factory_648.defconfig
+
+          (cd "$GITHUB_WORKSPACE/uboot-out" && sha256sum -- *.bin > sha256sums.txt && ls -lh)
+
+      - name: Upload U-Boot test artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: uboot-k2b-v1-test-variants
+          path: uboot-out/
+          retention-days: 7
+          if-no-files-found: error
