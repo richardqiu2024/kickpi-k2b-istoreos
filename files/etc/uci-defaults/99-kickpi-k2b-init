@@ -1,0 +1,15 @@
+#!/bin/sh
+
+uci -q batch <<-EOF
+	set system.@system[0].hostname='KickPi-K2B'
+	commit system
+EOF
+
+# Optional LAN IP override injected by diy-part2.sh when non-default
+CUSTOM_LAN_IP=""
+if [ -n "$CUSTOM_LAN_IP" ]; then
+	uci -q set network.lan.ipaddr="$CUSTOM_LAN_IP"
+	uci -q commit network
+fi
+
+exit 0

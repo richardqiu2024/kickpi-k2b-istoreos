@@ -1,0 +1,8 @@
+openwrt/
+firmware-out/
+release.md
+*.img
+*.img.gz
+*.dtb
+*.log
+.DS_Store

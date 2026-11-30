@@ -1,0 +1,222 @@
+name: Build iStoreOS for KickPi K2B v1.1
+
+on:
+  workflow_dispatch:
+    inputs:
+      lan_ip:
+        description: '默认 LAN 管理 IP（默认 192.168.100.1）'
+        required: false
+        default: '192.168.100.1'
+        type: string
+      rootfs_size:
+        description: '根分区大小（MiB，建议 2048，供 iStore 与 Docker 使用）'
+        required: false
+        default: '2048'
+        type: string
+      upload_release:
+        description: '编译完成后自动发布 GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/istoreos/istoreos
+  REPO_BRANCH: istoreos-25.12
+  CONFIG_FILE: config/k2b-istoreos.config
+  DIY_P1_SH: scripts/diy-part1.sh
+  DIY_P2_SH: scripts/diy-part2.sh
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout build repository
+        uses: actions/checkout@v4
+
+      - name: Free up disk space on runner
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker system prune -a -f
+          df -h
+
+      - name: Install OpenWrt / iStoreOS build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache cmake cpio curl device-tree-compiler \
+            fastjar flex gawk gettext gcc-multilib g++-multilib git gperf \
+            haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip \
+            p7zip-full patch pkgconf python3 python3-pyelftools \
+            python3-setuptools qemu-utils rsync scons squashfs-tools \
+            subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+          sudo timedatectl set-timezone "$TZ"
+          sudo mkdir -p /workdir
+          sudo chown "$USER:$GROUPS" /workdir
+
+      - name: Shallow clone iStoreOS source (${{ env.REPO_BRANCH }})
+        working-directory: /workdir
+        run: |
+          git clone --depth 1 --filter=blob:none "$REPO_URL" -b "$REPO_BRANCH" openwrt
+          ln -sf /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
+
+      - name: Copy custom rootfs overlay and prepare scripts
+        run: |
+          if [ -d files ]; then
+            cp -r files openwrt/files
+            chmod +x openwrt/files/etc/uci-defaults/* 2>/dev/null || true
+          fi
+          chmod +x "$DIY_P1_SH" "$DIY_P2_SH"
+
+      - name: Run diy-part1 (inject KickPi K2B v1.1 support & feeds)
+        run: cd openwrt && "$GITHUB_WORKSPACE/$DIY_P1_SH"
+
+      - name: Update feeds
+        run: cd openwrt && ./scripts/feeds update -a
+
+      - name: Install feeds
+        run: cd openwrt && ./scripts/feeds install -a
+
+      # IMPORTANT: Seed .config MUST be loaded AFTER feeds update/install,
+      # otherwise refresh_config() silently strips feed package selections.
+      - name: Load KickPi K2B v1.1 seed config
+        run: cp "$CONFIG_FILE" openwrt/.config
+
+      - name: Run diy-part2 (apply optional workflow overrides)
+        env:
+          LAN_IP: ${{ github.event.inputs.lan_ip }}
+          ROOTFS_SIZE: ${{ github.event.inputs.rootfs_size }}
+        run: cd openwrt && "$GITHUB_WORKSPACE/$DIY_P2_SH"
+
+      - name: Run make defconfig & verify target and key packages
+        run: |
+          cd openwrt
+          make defconfig
+          fail=0
+
+          if grep -q "^CONFIG_TARGET_sunxi_cortexa53_DEVICE_kickpi_k2b=y" .config; then
+            echo "OK: Target kickpi_k2b enabled"
+          else
+            echo "FAIL: Target kickpi_k2b was NOT selected in .config!"
+            fail=1
+          fi
+
+          for p in curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
+            if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
+              echo "OK: $p enabled"
+            elif grep -q "^# CONFIG_PACKAGE_${p} is not set" .config; then
+              echo "FAIL: $p was dropped by defconfig (unmet dependency):"
+              line=$(grep -nE "^[[:space:]]*(menu)?config[[:space:]]+PACKAGE_${p}[[:space:]]*$" tmp/.config-package.in | head -1 | cut -d: -f1)
+              [ -n "$line" ] && sed -n "${line},$((line+30))p" tmp/.config-package.in
+              fail=1
+            else
+              echo "FAIL: $p not found in package metadata"
+              fail=1
+            fi
+          done
+
+          [ "$fail" -eq 0 ] || exit 1
+
+      - name: Download source tarballs
+        run: |
+          cd openwrt
+          make download -j"$(nproc)" || make download -j8 V=s
+          find dl -size -1024c -delete
+
+      - name: Compile firmware
+        id: compile
+        run: |
+          cd openwrt
+          echo "Compiling with $(nproc) threads..."
+          make -j"$(nproc)" || make -j2 || make -j1 V=s
+          echo "status=success" >> "$GITHUB_OUTPUT"
+          echo "FILE_DATE=$(date +"%Y%m%d-%H%M")" >> "$GITHUB_ENV"
+
+      - name: Check runner disk usage
+        if: always()
+        run: df -hT
+
+      - name: Collect firmware images & verify artifacts
+        id: organize
+        if: steps.compile.outputs.status == 'success'
+        run: |
+          OUT_DIR="$GITHUB_WORKSPACE/firmware-out"
+          mkdir -p "$OUT_DIR"
+          TARGET_DIR="$GITHUB_WORKSPACE/openwrt/bin/targets/sunxi/cortexa53"
+          ls -lh "$TARGET_DIR"
+
+          # Copy images, manifest, and buildinfo (exclude large ipk/apk packages dir)
+          find "$TARGET_DIR" -maxdepth 1 -type f -exec cp {} "$OUT_DIR/" \;
+
+          # Verify KickPi K2B sdcard image exists
+          if ! ls "$OUT_DIR"/*kickpi_k2b*sdcard.img.gz >/dev/null 2>&1; then
+            echo "ERROR: Expected *kickpi_k2b*sdcard.img.gz image not found!"
+            exit 1
+          fi
+
+          (cd "$OUT_DIR" && sha256sum -- * > /tmp/sha256sums.txt && mv /tmp/sha256sums.txt "$OUT_DIR/sha256sums.txt")
+          echo "FIRMWARE_DIR=$OUT_DIR" >> "$GITHUB_ENV"
+          echo "status=success" >> "$GITHUB_OUTPUT"
+
+      - name: Upload firmware Artifact
+        uses: actions/upload-artifact@v4
+        if: steps.organize.outputs.status == 'success'
+        with:
+          name: iStoreOS-kickpi-k2b-v1.1-${{ env.FILE_DATE }}
+          path: ${{ env.FIRMWARE_DIR }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Prepare Release notes & verify manifest
+        id: release_notes
+        if: steps.organize.outputs.status == 'success' && (github.event.inputs.upload_release == 'true' || github.event.inputs.upload_release == '')
+        run: |
+          TAG="k2b-v1.1-$(date +"%Y.%m.%d-%H%M")"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          REL="$GITHUB_WORKSPACE/release.md"
+          cat > "$REL" <<EOF
+          ## KickPi K2B v1.1 — iStoreOS (Phase 1)
+
+          - **目标硬件**：KickPi K2B v1.1（Allwinner H618, LPDDR4 792MHz, 1.1V DCDC3）
+          - **源码基线**：\`istoreos/istoreos\` (\`${{ env.REPO_BRANCH }}\`, Linux 6.12, U-Boot 2025.01)
+          - **默认管理地址**：\`http://${{ github.event.inputs.lan_ip || '192.168.100.1' }}\`（默认密码 \`password\`）
+          - **根分区大小**：\`${{ github.event.inputs.rootfs_size || '2048' }} MiB\`
+          - **阶段 1 特性**：千兆有线网口 (RGMII) + 4 路 USB Host + TF/eMMC 存储 + iStore 商店 + 快捷向导 + Docker / Docker Compose / Dockerman
+
+          ### 固件包校验（Manifest）
+          EOF
+
+          MANIFEST=$(ls "${{ env.FIRMWARE_DIR }}"/*.manifest 2>/dev/null | head -1 || true)
+          if [ -n "$MANIFEST" ]; then
+            for p in curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
+              if grep -qE "^${p} - " "$MANIFEST"; then
+                echo "- ✅ \`${p}\` 已包含" >> "$REL"
+              else
+                echo "- ⚠️ \`${p}\` 未在 manifest 中找到" >> "$REL"
+              fi
+            done
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: steps.release_notes.outputs.tag != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.release_notes.outputs.tag }}
+          name: iStoreOS KickPi K2B v1.1 (${{ steps.release_notes.outputs.tag }})
+          body_path: release.md
+          files: ${{ env.FIRMWARE_DIR }}/*
