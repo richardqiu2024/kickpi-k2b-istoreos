@@ -11,6 +11,7 @@
 #   6. Append official linkease feeds (luci-app-quickstart / nas-packages)
 #   7. Patch gen_sunxi_sdcard_img.sh to create p3 (/overlay) with RESET000 magic
 #   8. Patch package/kernel/aic8800 for AIC8801 (5449:0145) SDIO firmware & fw_path
+#   9. Vendor luci-app-openclash from vernesong/OpenClash (with po2lmo build dep)
 
 set -euo pipefail
 
@@ -275,3 +276,19 @@ cat > package/kernel/aic8800/patches/090-sdio-init-fw-path.patch <<'EOF'
  #ifdef CONFIG_POWER_LIMIT
 EOF
 echo "[diy-part1] Added package/kernel/aic8800/patches/090-sdio-init-fw-path.patch"
+
+# --- 9. Vendor luci-app-openclash (vernesong/OpenClash) ---
+if [ ! -d "package/vendor/luci-app-openclash" ]; then
+  rm -rf /tmp/owrt-openclash
+  git clone --depth 1 --filter=blob:none --sparse -b master \
+    https://github.com/vernesong/OpenClash.git /tmp/owrt-openclash
+  git -C /tmp/owrt-openclash sparse-checkout set luci-app-openclash
+  mkdir -p package/vendor
+  cp -r /tmp/owrt-openclash/luci-app-openclash package/vendor/luci-app-openclash
+  rm -rf /tmp/owrt-openclash
+  # Ensure luci-base/host (po2lmo) is always built before luci-app-openclash in parallel builds
+  if ! grep -q "PKG_BUILD_DEPENDS:=luci-base/host" package/vendor/luci-app-openclash/Makefile; then
+    sed -i '/^PKG_BUILD_DIR:=/a PKG_BUILD_DEPENDS:=luci-base/host' package/vendor/luci-app-openclash/Makefile
+  fi
+  echo "[diy-part1] Vendored package/vendor/luci-app-openclash from vernesong/OpenClash"
+fi

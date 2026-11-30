@@ -73,10 +73,22 @@ jobs:
           ln -sf /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
 
       - name: Copy custom rootfs overlay and prepare scripts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -d files ]; then
             cp -r files openwrt/files
             chmod +x openwrt/files/etc/uci-defaults/* 2>/dev/null || true
+          fi
+          # Pre-install Mihomo (Clash Meta) arm64 core for OpenClash
+          mkdir -p openwrt/files/etc/openclash/core
+          MIHOMO_URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+            | python3 -c "import sys,json,re; d=json.load(sys.stdin); print(next((a['browser_download_url'] for a in d.get('assets',[]) if re.match(r'^mihomo-linux-arm64-v.*\.gz$', a['name'])), ''))" || true)
+          if [ -n "$MIHOMO_URL" ]; then
+            echo "Downloading Mihomo core: $MIHOMO_URL"
+            curl -fsSL "$MIHOMO_URL" | gunzip > openwrt/files/etc/openclash/core/clash_meta && \
+              chmod 0755 openwrt/files/etc/openclash/core/clash_meta || rm -f openwrt/files/etc/openclash/core/clash_meta
           fi
           chmod +x "$DIY_P1_SH" "$DIY_P2_SH"
 
@@ -113,7 +125,7 @@ jobs:
             fail=1
           fi
 
-          for p in luci uhttpd uhttpd-mod-ubus kmod-aic8800s wpad-openssl iw curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
+          for p in luci uhttpd uhttpd-mod-ubus kmod-aic8800s wpad-openssl iw luci-app-openclash dnsmasq-full kmod-tun kmod-nft-tproxy kmod-inet-diag curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
             if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
               echo "OK: $p enabled"
             elif grep -q "^# CONFIG_PACKAGE_${p} is not set" .config; then
@@ -188,20 +200,20 @@ jobs:
 
           REL="$GITHUB_WORKSPACE/release.md"
           cat > "$REL" <<EOF
-          ## KickPi K2B v1.1 — iStoreOS (GbE + AIC8800 Wi-Fi AP + Docker)
+          ## KickPi K2B v1.1 — iStoreOS (GbE + AIC8800 Wi-Fi AP + OpenClash + Docker)
 
           - **目标硬件**：KickPi K2B v1.1（Allwinner H618, LPDDR4 792MHz, 1.1V DCDC3, AIC8801 SDIO Wi-Fi \`5449:0145\`）
           - **源码基线**：\`istoreos/istoreos\` (\`${{ env.REPO_BRANCH }}\`, Linux 6.12, U-Boot 2025.01)
           - **默认管理地址**：\`http://${{ github.event.inputs.lan_ip || '192.168.100.1' }}\`（默认密码 \`password\`）
           - **分区布局**：\`p1\` 20M boot + \`p2\` 256M squashfs + \`p3\` \`${{ github.event.inputs.overlay_size || '2048' }} MiB\` 自动格式化 \`/overlay\`
-          - **核心特性**：千兆有线 (RGMII) + 板载 AIC8800 SDIO Wi-Fi AP (\`wpad-openssl\`) + 4 路 USB Host + TF/eMMC 存储 + LuCI/\`uhttpd\` + iStore 商店 + 快捷向导 + Docker / Docker Compose / Dockerman
+          - **核心特性**：千兆有线 (RGMII) + 板载 AIC8800 SDIO Wi-Fi AP (\`wpad-openssl\`) + **OpenClash (内置 Mihomo 内核 + TUN/TPROXY)** + 4 路 USB Host + TF/eMMC 存储 + LuCI/\`uhttpd\` + iStore 商店 + 快捷向导 + Docker / Docker Compose / Dockerman
 
           ### 固件包校验（Manifest）
           EOF
 
           MANIFEST=$(ls "${{ env.FIRMWARE_DIR }}"/*.manifest 2>/dev/null | head -1 || true)
           if [ -n "$MANIFEST" ]; then
-            for p in uhttpd luci-mod-status kmod-aic8800s wpad-openssl iw curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
+            for p in uhttpd luci-mod-status kmod-aic8800s wpad-openssl iw luci-app-openclash dnsmasq-full kmod-tun kmod-nft-tproxy kmod-inet-diag curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
               if grep -qE "^${p} - " "$MANIFEST"; then
                 echo "- ✅ \`${p}\` 已包含" >> "$REL"
               else
