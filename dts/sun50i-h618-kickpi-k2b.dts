@@ -22,6 +22,9 @@
 
 	aliases {
 		ethernet0 = &emac0;
+		mmc0 = &mmc0;
+		mmc1 = &mmc1;
+		mmc2 = &mmc2;
 		serial0 = &uart0;
 		led-boot = &led_status;
 		led-failsafe = &led_status;

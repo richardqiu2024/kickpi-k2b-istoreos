@@ -5,8 +5,8 @@ uci -q batch <<-EOF
 	commit system
 EOF
 
-# Optional LAN IP override injected by diy-part2.sh when non-default
-CUSTOM_LAN_IP=""
+# Default LAN IP (can be overridden by diy-part2.sh via workflow_dispatch)
+CUSTOM_LAN_IP="192.168.100.1"
 if [ -n "$CUSTOM_LAN_IP" ]; then
 	uci -q set network.lan.ipaddr="$CUSTOM_LAN_IP"
 	uci -q commit network

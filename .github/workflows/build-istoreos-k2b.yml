@@ -8,8 +8,8 @@ on:
         required: false
         default: '192.168.100.1'
         type: string
-      rootfs_size:
-        description: '根分区大小（MiB，建议 2048，供 iStore 与 Docker 使用）'
+      overlay_size:
+        description: 'p3 可写 /overlay 分区大小（MiB，默认 2048，供 iStore 与 Docker 使用）'
         required: false
         default: '2048'
         type: string
@@ -97,7 +97,7 @@ jobs:
       - name: Run diy-part2 (apply optional workflow overrides)
         env:
           LAN_IP: ${{ github.event.inputs.lan_ip }}
-          ROOTFS_SIZE: ${{ github.event.inputs.rootfs_size }}
+          OVERLAY_SIZE: ${{ github.event.inputs.overlay_size }}
         run: cd openwrt && "$GITHUB_WORKSPACE/$DIY_P2_SH"
 
       - name: Run make defconfig & verify target and key packages
@@ -113,7 +113,7 @@ jobs:
             fail=1
           fi
 
-          for p in curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
+          for p in luci uhttpd uhttpd-mod-ubus kmod-aic8800s wpad-openssl iw curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
             if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
               echo "OK: $p enabled"
             elif grep -q "^# CONFIG_PACKAGE_${p} is not set" .config; then
@@ -188,20 +188,20 @@ jobs:
 
           REL="$GITHUB_WORKSPACE/release.md"
           cat > "$REL" <<EOF
-          ## KickPi K2B v1.1 — iStoreOS (Phase 1)
+          ## KickPi K2B v1.1 — iStoreOS (GbE + AIC8800 Wi-Fi AP + Docker)
 
-          - **目标硬件**：KickPi K2B v1.1（Allwinner H618, LPDDR4 792MHz, 1.1V DCDC3）
+          - **目标硬件**：KickPi K2B v1.1（Allwinner H618, LPDDR4 792MHz, 1.1V DCDC3, AIC8801 SDIO Wi-Fi \`5449:0145\`）
           - **源码基线**：\`istoreos/istoreos\` (\`${{ env.REPO_BRANCH }}\`, Linux 6.12, U-Boot 2025.01)
           - **默认管理地址**：\`http://${{ github.event.inputs.lan_ip || '192.168.100.1' }}\`（默认密码 \`password\`）
-          - **根分区大小**：\`${{ github.event.inputs.rootfs_size || '2048' }} MiB\`
-          - **阶段 1 特性**：千兆有线网口 (RGMII) + 4 路 USB Host + TF/eMMC 存储 + iStore 商店 + 快捷向导 + Docker / Docker Compose / Dockerman
+          - **分区布局**：\`p1\` 20M boot + \`p2\` 256M squashfs + \`p3\` \`${{ github.event.inputs.overlay_size || '2048' }} MiB\` 自动格式化 \`/overlay\`
+          - **核心特性**：千兆有线 (RGMII) + 板载 AIC8800 SDIO Wi-Fi AP (\`wpad-openssl\`) + 4 路 USB Host + TF/eMMC 存储 + LuCI/\`uhttpd\` + iStore 商店 + 快捷向导 + Docker / Docker Compose / Dockerman
 
           ### 固件包校验（Manifest）
           EOF
 
           MANIFEST=$(ls "${{ env.FIRMWARE_DIR }}"/*.manifest 2>/dev/null | head -1 || true)
           if [ -n "$MANIFEST" ]; then
-            for p in curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
+            for p in uhttpd luci-mod-status kmod-aic8800s wpad-openssl iw curl xz-utils luci-app-store luci-app-quickstart dockerd docker-compose luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas; do
               if grep -qE "^${p} - " "$MANIFEST"; then
                 echo "- ✅ \`${p}\` 已包含" >> "$REL"
               else

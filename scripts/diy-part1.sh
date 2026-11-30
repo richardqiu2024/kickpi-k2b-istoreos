@@ -9,6 +9,8 @@
 #   4. Register U-Boot/kickpi_k2b in package/boot/uboot-sunxi/Makefile
 #   5. Vendor mdadm and curl from OpenWrt 25.12 (required by quickstart & iStore)
 #   6. Append official linkease feeds (luci-app-quickstart / nas-packages)
+#   7. Patch gen_sunxi_sdcard_img.sh to create p3 (/overlay) with RESET000 magic
+#   8. Patch package/kernel/aic8800 for AIC8801 (5449:0145) SDIO firmware & fw_path
 
 set -euo pipefail
 
@@ -191,3 +193,85 @@ src-git nasluci https://github.com/linkease/nas-packages-luci.git;main
 EOF
 echo "[diy-part1] Appended linkease nas & nasluci feeds"
 fi
+
+# --- 7. Patch gen_sunxi_sdcard_img.sh to add p3 (/overlay) with RESET000 ---
+# iStoreOS istoreos-boot.sh mounts partition 3 (p3) as writable /overlay on squashfs
+# images and auto-formats it as ext4 on first boot when sector 0 begins with "RESET000".
+IMG_SCRIPT="target/linux/sunxi/image/gen_sunxi_sdcard_img.sh"
+if ! grep -q "USERDATASIZE" "$IMG_SCRIPT"; then
+python3 - "$IMG_SCRIPT" <<'PYEOF'
+import sys
+
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    content = f.read()
+
+old_ptgen = 'set $(ptgen -o $OUTPUT -h $head -s $sect -l 1024 -t c -p ${BOOTFSSIZE}M -t 83 -p ${ROOTFSSIZE}M)'
+new_ptgen = '''USERDATASIZE="2048"
+
+set $(ptgen -o $OUTPUT -h $head -s $sect -l 1024 -t c -p ${BOOTFSSIZE}M -t 83 -p ${ROOTFSSIZE}M -t 83 -p ${USERDATASIZE}M)'''
+assert old_ptgen in content, f"Could not find ptgen line in {p}"
+content = content.replace(old_ptgen, new_ptgen, 1)
+
+old_offsets = '''ROOTFSOFFSET="$(($3 / 512))"
+ROOTFSSIZE="$(($4 / 512))"'''
+new_offsets = '''ROOTFSOFFSET="$(($3 / 512))"
+ROOTFSSIZE="$(($4 / 512))"
+USERDATAOFFSET="$(($5 / 512))"'''
+assert old_offsets in content, f"Could not find ROOTFSOFFSET lines in {p}"
+content = content.replace(old_offsets, new_offsets, 1)
+
+old_dd = 'dd bs=512 if="$ROOTFS" of="$OUTPUT" seek="$ROOTFSOFFSET" conv=notrunc'
+new_dd = '''dd bs=512 if="$ROOTFS" of="$OUTPUT" seek="$ROOTFSOFFSET" conv=notrunc
+echo "RESET000" | dd of="$OUTPUT" bs=512 seek="$USERDATAOFFSET" conv=notrunc,sync count=1'''
+assert old_dd in content, f"Could not find ROOTFS dd line in {p}"
+content = content.replace(old_dd, new_dd, 1)
+
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(content)
+print(f"[diy-part1] Patched {p} to include p3 overlay partition with RESET000")
+PYEOF
+fi
+
+# --- 8. Patch package/kernel/aic8800 for KickPi K2B v1.1 SDIO AIC8801 (5449:0145) ---
+# Upstream istoreos aic8800s only copies fw/aic8800D80/*; K2B v1.1 has AIC8801
+# (SDIO 5449:0145) which loads fmacfw.bin / fw_adid*.bin / fw_patch*.bin / aic_userconfig.txt
+# from fw/aic8800/. Also populate aic_fw_path in SDIO fdrv so userconfig loads cleanly.
+AIC_MK="package/kernel/aic8800/Makefile"
+if [ -f "$AIC_MK" ] && ! grep -q "fw/aic8800/\*" "$AIC_MK"; then
+python3 - "$AIC_MK" <<'PYEOF'
+import sys
+
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    content = f.read()
+
+old_install = "\t$(CP) $(PKG_BUILD_DIR)/src/SDIO/driver_fw/fw/aic8800D80/* $(1)/lib/firmware/aic8800/sdio"
+new_install = (
+    "\t$(CP) $(PKG_BUILD_DIR)/src/SDIO/driver_fw/fw/aic8800/* $(1)/lib/firmware/aic8800/sdio\n"
+    "\t$(CP) $(PKG_BUILD_DIR)/src/SDIO/driver_fw/fw/aic8800DC/* $(1)/lib/firmware/aic8800/sdio\n"
+    "\t$(CP) $(PKG_BUILD_DIR)/src/SDIO/driver_fw/fw/aic8800D80/* $(1)/lib/firmware/aic8800/sdio"
+)
+assert old_install in content, f"Could not locate aic8800s install line in {p}"
+content = content.replace(old_install, new_install, 1)
+
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(content)
+print(f"[diy-part1] Patched {p} to install AIC8801/AIC8800DC/AIC8800D80 SDIO firmware")
+PYEOF
+fi
+
+mkdir -p package/kernel/aic8800/patches
+cat > package/kernel/aic8800/patches/090-sdio-init-fw-path.patch <<'EOF'
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -5875,6 +5875,7 @@ int rwnx_cfg80211_init(struct rwnx_plat
+ 
+ 	memset(fw_path, 0, 200);
+ 	aicbsp_get_feature(&feature, fw_path);
++	memcpy(aic_fw_path, fw_path, sizeof(aic_fw_path));
+ 
+ 	get_random_bytes(&dflt_mac[4], 2);
+ #ifdef CONFIG_POWER_LIMIT
+EOF
+echo "[diy-part1] Added package/kernel/aic8800/patches/090-sdio-init-fw-path.patch"
