@@ -42,7 +42,6 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             PLAT=sun50i_h616 \
             DEBUG=0 \
-            LDFLAGS="--no-warn-rwx-segments" \
             bl31
           ls -lh /tmp/tfa/build/sun50i_h616/release/bl31.bin
 
